@@ -1,18 +1,58 @@
 import { useState } from 'react';
+import { supabase } from './supabase';
+
+type Message = {
+  role: 'user' | 'assistant';
+  content: string;
+};
 
 export default function App() {
   const [message, setMessage] = useState('');
-  const [messages, setMessages] = useState<{ role: string; content: string }[]>([]);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [loading, setLoading] = useState(false);
 
-  function sendMessage() {
-    if (!message.trim()) return;
+  async function sendMessage() {
+    if (!message.trim() || loading) return;
 
-    setMessages([
-      ...messages,
-      { role: 'user', content: message }
-    ]);
+    const userMessage: Message = {
+      role: 'user',
+      content: message.trim()
+    };
 
+    const updated = [...messages, userMessage];
+
+    setMessages(updated);
     setMessage('');
+    setLoading(true);
+
+    try {
+      const { data, error } = await supabase.functions.invoke(
+        'forge-chat',
+        { body: { messages: updated } }
+      );
+
+      if (error) throw error;
+
+      const reply = data?.choices?.[0]?.message?.content;
+
+      if (!reply) throw new Error('Forge returned an empty response.');
+
+      setMessages([
+        ...updated,
+        { role: 'assistant', content: reply }
+      ]);
+    } catch (error) {
+      setMessages([
+        ...updated,
+        {
+          role: 'assistant',
+          content: 'I could not connect. Please check the Forge AI backend.'
+        }
+      ]);
+      console.error(error);
+    } finally {
+      setLoading(false);
+    }
   }
 
   return (
@@ -28,6 +68,7 @@ export default function App() {
             {msg.content}
           </div>
         ))}
+        {loading && <div className="assistant">Forge is thinking...</div>}
       </section>
 
       <footer>
@@ -37,7 +78,7 @@ export default function App() {
           onKeyDown={(e) => e.key === 'Enter' && sendMessage()}
           placeholder="Message Forge AI..."
         />
-        <button onClick={sendMessage}>Send</button>
+        <button onClick={sendMessage} disabled={loading}>Send</button>
       </footer>
     </main>
   );
