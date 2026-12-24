@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { supabase } from './supabase';
 
 type Message = {
@@ -65,9 +67,16 @@ export default function App() {
       <section className="chat">
         {messages.map((msg, index) => (
           <div className={msg.role} key={index}>
-            {msg.content}
+            {msg.role === 'assistant' ? (
+              <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                {msg.content}
+              </ReactMarkdown>
+            ) : (
+              msg.content
+            )}
           </div>
         ))}
+
         {loading && <div className="assistant">Forge is thinking...</div>}
       </section>
 
