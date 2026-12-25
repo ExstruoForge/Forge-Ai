@@ -81,6 +81,8 @@ header p {
   overflow: hidden;
 }
 
+/* Moving background lights */
+
 .auth-screen::before,
 .auth-screen::after {
   content: "";
@@ -89,21 +91,56 @@ header p {
   height: 350px;
   border-radius: 50%;
   filter: blur(110px);
-  opacity: 0.22;
+  opacity: 0.3;
   pointer-events: none;
+  z-index: 0;
 }
 
 .auth-screen::before {
   background: #853bff;
   top: -120px;
   left: -100px;
+  animation: glowDriftOne 14s ease-in-out infinite alternate;
 }
 
 .auth-screen::after {
   background: #4d20a8;
   bottom: -150px;
   right: -100px;
+  animation: glowDriftTwo 18s ease-in-out infinite alternate;
 }
+
+/* Background animation */
+
+@keyframes glowDriftOne {
+  0% {
+    transform: translate(0, 0) scale(1);
+  }
+
+  50% {
+    transform: translate(180px, 100px) scale(1.3);
+  }
+
+  100% {
+    transform: translate(80px, 220px) scale(0.9);
+  }
+}
+
+@keyframes glowDriftTwo {
+  0% {
+    transform: translate(0, 0) scale(1);
+  }
+
+  50% {
+    transform: translate(-160px, -120px) scale(1.25);
+  }
+
+  100% {
+    transform: translate(-80px, -240px) scale(0.9);
+  }
+}
+
+/* Login card */
 
 .auth-card {
   position: relative;
@@ -126,6 +163,7 @@ header p {
     opacity: 0;
     transform: translateY(18px);
   }
+
   to {
     opacity: 1;
     transform: translateY(0);
@@ -410,5 +448,15 @@ footer button {
 
   footer button {
     padding: 0 17px;
+  }
+}
+
+/* Accessibility: reduce motion if requested */
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-screen::before,
+  .auth-screen::after,
+  .auth-card {
+    animation: none;
   }
 }
