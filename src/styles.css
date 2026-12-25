@@ -162,6 +162,130 @@ button:active {
   color: #c5b5d8;
 }
 
+/* Forge AI Authentication */
+
+.auth-screen {
+  min-height: 100vh;
+  height: auto;
+  justify-content: center;
+  align-items: center;
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 430px;
+  padding: 30px;
+  background: #171020;
+  border: 1px solid #493563;
+  border-radius: 20px;
+  box-shadow: 0 15px 50px rgba(0, 0, 0, 0.4);
+}
+
+.auth-header {
+  text-align: center;
+  border-bottom: 1px solid #33234d;
+  margin-bottom: 25px;
+}
+
+.auth-card h2 {
+  text-align: center;
+  color: #c6a2ff;
+}
+
+.auth-description {
+  text-align: center;
+  color: #a58abf;
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 25px;
+}
+
+.auth-form input {
+  width: 100%;
+  padding: 15px;
+}
+
+.auth-card button {
+  min-height: 45px;
+  cursor: pointer;
+}
+
+.auth-form button,
+.google-button {
+  width: 100%;
+}
+
+.google-button,
+.secondary-button {
+  background: #30213f;
+  border: 1px solid #594071;
+  margin-top: 12px;
+}
+
+.text-button {
+  background: none;
+  color: #bd91ff;
+  padding: 5px;
+  cursor: pointer;
+}
+
+.auth-switch {
+  text-align: center;
+  color: #a58abf;
+  margin-top: 20px;
+}
+
+.auth-error {
+  color: #ff7777;
+  background: #351b25;
+  padding: 12px;
+  border-radius: 8px;
+}
+
+.auth-notice {
+  color: #9be7b0;
+  background: #183124;
+  padding: 12px;
+  border-radius: 8px;
+}
+
+.account-controls {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.account-controls span {
+  color: #bda8d6;
+  font-size: 13px;
+}
+
+.account-controls button {
+  padding: 10px 16px;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+@media (max-width: 500px) {
+  .auth-card {
+    padding: 20px;
+  }
+
+  .app {
+    padding: 12px;
+  }
+}
+
 .assistant a {
   color: #bd91ff;
 }
