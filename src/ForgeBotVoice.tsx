@@ -11,32 +11,17 @@ type TranscriptEntry = {
   parts: string[];
 };
 
+const CONVERSATION_ID = "forgebot-default";
+
 function expressionFromText(text: string): string {
   const value = text.toLowerCase();
 
-  if (/\b(angry|furious|annoyed|irritated|mad|unacceptable)\b/.test(value)) {
-    return "angry";
-  }
-
-  if (/\b(sorry|sad|unfortunately|miss you|that's hard|disappointed)\b/.test(value)) {
-    return "sad";
-  }
-
-  if (/\b(wow|whoa|really\?|seriously\?|no way|amazing)\b/.test(value)) {
-    return "surprised";
-  }
-
-  if (/\b(love you|i love|adore|you're special)\b/.test(value)) {
-    return "love";
-  }
-
-  if (/\b(great|awesome|excellent|glad|excited|fantastic|wonderful|haha|lol|nice!)\b/.test(value)) {
-    return "happy";
-  }
-
-  if (/\b(smile|sounds good|happy to help|you're welcome)\b/.test(value)) {
-    return "smile";
-  }
+  if (/\b(angry|furious|annoyed|irritated|mad|unacceptable)\b/.test(value)) return "angry";
+  if (/\b(sorry|sad|unfortunately|miss you|that's hard|disappointed)\b/.test(value)) return "sad";
+  if (/\b(wow|whoa|really\?|seriously\?|no way|amazing)\b/.test(value)) return "surprised";
+  if (/\b(love you|i love|adore|you're special)\b/.test(value)) return "love";
+  if (/\b(great|awesome|excellent|glad|excited|fantastic|wonderful|haha|lol|nice!)\b/.test(value)) return "happy";
+  if (/\b(smile|sounds good|happy to help|you're welcome)\b/.test(value)) return "smile";
 
   return "neutral";
 }
@@ -53,6 +38,32 @@ export default function ForgeBotVoice({ supabase }: ForgeBotVoiceProps) {
   const receivingRef = useRef(false);
   const bridgeQueueRef = useRef<Promise<void>>(Promise.resolve());
 
+  async function saveVoiceTranscript(role: "user" | "assistant", content: string) {
+    const cleanContent = content.trim();
+    if (!cleanContent) return;
+
+    const { data, error } = await supabase.functions.invoke(
+      "forgebot-voice-memory",
+      {
+        body: {
+          conversation_id: CONVERSATION_ID,
+          role,
+          content: cleanContent,
+        },
+      }
+    );
+
+    if (error) throw error;
+    if (data?.error) throw new Error(data.error);
+
+    console.log(
+      "[FORGEBOT MEMORY] Saved:",
+      role,
+      "Memories extracted:",
+      data?.memories_saved ?? 0
+    );
+  }
+
   function queueOLEDExpression(expression: string) {
     bridgeQueueRef.current = bridgeQueueRef.current
       .then(async () => {
@@ -60,7 +71,7 @@ export default function ForgeBotVoice({ supabase }: ForgeBotVoiceProps) {
           "forgebot-voice-bridge",
           {
             body: {
-              conversation_id: "forgebot-default",
+              conversation_id: CONVERSATION_ID,
               expression,
             },
           }
@@ -114,7 +125,7 @@ export default function ForgeBotVoice({ supabase }: ForgeBotVoiceProps) {
         "forgebot-live",
         {
           body: {
-            conversation_id: "forgebot-default",
+            conversation_id: CONVERSATION_ID,
           },
         }
       );
@@ -124,6 +135,16 @@ export default function ForgeBotVoice({ supabase }: ForgeBotVoiceProps) {
       if (!data?.interaction_id || !data?.auth_token) {
         throw new Error("ForgeBot did not receive a Live connection token.");
       }
+
+      console.log(
+        "[FORGEBOT MEMORY] Loaded memories:",
+        data.loaded_memory_count ?? 0
+      );
+
+      console.log(
+        "[FORGEBOT MEMORY] Loaded history:",
+        data.loaded_history_count ?? 0
+      );
 
       const ai = new GoogleGenAI({
         apiKey: data.auth_token,
@@ -185,13 +206,31 @@ export default function ForgeBotVoice({ supabase }: ForgeBotVoiceProps) {
               const entry = transcripts.get(event.transcript_id);
 
               if (entry) {
-                if (entry.source === "model") {
-                  const spokenText = entry.parts.join("");
-                  const expression = expressionFromText(spokenText);
+                const transcript = entry.parts.join("").trim();
 
-                  queueOLEDExpression(expression);
+                if (transcript) {
+                  const role = entry.source === "model"
+                    ? "assistant"
+                    : "user";
 
-                  console.log("[FORGEBOT VOICE]", spokenText);
+                  try {
+                    await saveVoiceTranscript(role, transcript);
+                  } catch (memoryError) {
+                    console.error(
+                      "[FORGEBOT MEMORY] Could not save transcript:",
+                      memoryError
+                    );
+                  }
+
+                  if (entry.source === "model") {
+                    const expression = expressionFromText(transcript);
+
+                    queueOLEDExpression(expression);
+
+                    console.log("[FORGEBOT VOICE]", transcript);
+                  } else {
+                    console.log("[FORGEBOT USER]", transcript);
+                  }
                 }
 
                 transcripts.delete(event.transcript_id);
