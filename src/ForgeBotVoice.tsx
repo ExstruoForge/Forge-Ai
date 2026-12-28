@@ -92,6 +92,7 @@ export default function ForgeBotVoice({ supabase }: ForgeBotVoiceProps) {
       receivingRef.current = true;
 
       setConnected(true);
+      setMuted(false);
       setStatus("ForgeBot is listening.");
 
       (async () => {
@@ -99,8 +100,10 @@ export default function ForgeBotVoice({ supabase }: ForgeBotVoiceProps) {
           for await (const event of liveSession.receive()) {
             if (!receivingRef.current) break;
 
-            if (event?.type === "interaction.requires_reconnection") {
-              setStatus("Reconnecting ForgeBot...");
+            const eventType = event?.event_type || event?.type;
+
+            if (eventType === "interaction.requires_reconnection") {
+              setStatus("ForgeBot needs to reconnect.");
             }
           }
         } catch (error) {
@@ -124,7 +127,25 @@ export default function ForgeBotVoice({ supabase }: ForgeBotVoiceProps) {
     }
   }
 
-  async function stopVoice() {
+  function toggleVoice() {
+    if (!microphoneRef.current || !sessionRef.current) return;
+
+    const newMuted = !muted;
+
+    microphoneRef.current.getAudioTracks().forEach((track) => {
+      track.enabled = !newMuted;
+    });
+
+    setMuted(newMuted);
+
+    setStatus(
+      newMuted
+        ? "ForgeBot is in standby. Session still connected."
+        : "ForgeBot is listening."
+    );
+  }
+
+  async function endSession() {
     receivingRef.current = false;
 
     try {
@@ -143,17 +164,6 @@ export default function ForgeBotVoice({ supabase }: ForgeBotVoiceProps) {
     setConnected(false);
     setMuted(false);
     setStatus("ForgeBot is offline");
-  }
-
-  function toggleMute() {
-    if (!sessionRef.current) return;
-
-    const newMuted = !muted;
-
-    sessionRef.current.transport.setAudioEnabled(!newMuted);
-
-    setMuted(newMuted);
-    setStatus(newMuted ? "Microphone muted" : "ForgeBot is listening.");
   }
 
   const panelStyle: React.CSSProperties = {
@@ -210,8 +220,14 @@ export default function ForgeBotVoice({ supabase }: ForgeBotVoiceProps) {
         </button>
       ) : (
         <>
-          <button style={buttonStyle} onClick={toggleMute}>
-            {muted ? "🎤 Unmute Microphone" : "🔇 Mute Microphone"}
+          <button
+            style={{
+              ...buttonStyle,
+              background: muted ? "#32865b" : "#8147c8",
+            }}
+            onClick={toggleVoice}
+          >
+            {muted ? "🎤 Turn On Voice" : "🔇 Turn Off Voice"}
           </button>
 
           <button
@@ -219,9 +235,9 @@ export default function ForgeBotVoice({ supabase }: ForgeBotVoiceProps) {
               ...buttonStyle,
               background: "#a83248",
             }}
-            onClick={stopVoice}
+            onClick={endSession}
           >
-            ⏹ Turn Off Voice
+            ⏹ End Session
           </button>
         </>
       )}
