@@ -3,6 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from './supabase';
+import ForgeBotVoice from './ForgeBotVoice';
 
 type Message = {
   role: 'user' | 'assistant';
@@ -417,6 +418,8 @@ export default function App() {
           <button onClick={signOut}>Sign Out</button>
         </div>
       </header>
+
+      <ForgeBotVoice supabase={supabase} />
 
       <section className="chat">
         {messages.map((msg, index) => (
