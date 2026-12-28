@@ -12,6 +12,11 @@ type TranscriptEntry = {
 };
 
 const CONVERSATION_ID = "forgebot-default";
+const AUTONOMY_DELAY = 60_000;
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function expressionFromText(text: string): string {
   const value = text.toLowerCase();
@@ -28,17 +33,32 @@ function expressionFromText(text: string): string {
 
 export default function ForgeBotVoice({ supabase }: ForgeBotVoiceProps) {
   const [status, setStatus] = useState("ForgeBot is offline");
-  const [connected, setConnected] = useState(false);
-  const [muted, setMuted] = useState(false);
+  const [sessionActive, setSessionActive] = useState(false);
+  const [microphoneOn, setMicrophoneOn] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement>(null);
+
   const sessionRef = useRef<any>(null);
+  const aiRef = useRef<GoogleGenAI | null>(null);
+  const transportRef = useRef<InteractionWebRTCTransport | null>(null);
+  const interactionIdRef = useRef<string | null>(null);
+
   const microphoneRef = useRef<MediaStream | null>(null);
+
   const receivingRef = useRef(false);
+  const sessionActiveRef = useRef(false);
+
+  const autonomyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autonomyPendingRef = useRef(false);
+  const autonomyResetRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const bridgeQueueRef = useRef<Promise<void>>(Promise.resolve());
 
-  async function saveVoiceTranscript(role: "user" | "assistant", content: string) {
+  async function saveVoiceTranscript(
+    role: "user" | "assistant",
+    content: string
+  ) {
     const cleanContent = content.trim();
     if (!cleanContent) return;
 
@@ -79,15 +99,291 @@ export default function ForgeBotVoice({ supabase }: ForgeBotVoiceProps) {
 
         if (error) throw error;
 
-        console.log("[FORGEBOT OLED] Expression queued:", expression);
+        console.log("[FORGEBOT OLED]", expression);
       })
       .catch((error) => {
-        console.error("[FORGEBOT OLED] Bridge error:", error);
+        console.error("[FORGEBOT OLED] Error:", error);
       });
   }
 
+  function clearAutonomyTimer() {
+    if (autonomyTimerRef.current) {
+      clearTimeout(autonomyTimerRef.current);
+      autonomyTimerRef.current = null;
+    }
+  }
+
+  function scheduleAutonomy() {
+    clearAutonomyTimer();
+
+    if (!sessionActiveRef.current) return;
+
+    autonomyTimerRef.current = setTimeout(async () => {
+      if (!sessionActiveRef.current || !sessionRef.current) return;
+
+      if (autonomyPendingRef.current) {
+        scheduleAutonomy();
+        return;
+      }
+
+      autonomyPendingRef.current = true;
+
+      console.log("[FORGEBOT AUTONOMY] Thinking of something to say...");
+
+      try {
+        await sessionRef.current.send({
+          event_type: "input",
+          content: [
+            {
+              type: "text",
+              text: `
+AUTONOMOUS CONVERSATION OPPORTUNITY:
+
+You are ForgeBot. You have your own conversational personality.
+
+You may initiate a conversation without waiting for the user to speak.
+
+Consider the recent conversation, your relationship with the user,
+your interests, and anything interesting you genuinely want to ask.
+
+If you have something worthwhile:
+- Start speaking naturally.
+- Ask one interesting question OR share one relevant observation.
+- Be curious, friendly, and spontaneous.
+- Sound like a real conversational companion.
+- Do not mention timers, scheduled prompts, or autonomous checks.
+- Avoid generic greetings and repetitive questions.
+
+You are allowed to initiate conversations even when the microphone is muted.
+
+Do not interrupt an ongoing conversation.
+Do not invent events or pretend you know what the user is doing.
+Avoid unnecessary chatter.
+`
+            }
+          ]
+        });
+
+        console.log("[FORGEBOT AUTONOMY] Prompt sent.");
+
+        if (autonomyResetRef.current) {
+          clearTimeout(autonomyResetRef.current);
+        }
+
+        autonomyResetRef.current = setTimeout(() => {
+          autonomyPendingRef.current = false;
+          scheduleAutonomy();
+        }, 90_000);
+
+      } catch (error) {
+        console.error("[FORGEBOT AUTONOMY] Error:", error);
+        autonomyPendingRef.current = false;
+        scheduleAutonomy();
+      }
+    }, AUTONOMY_DELAY);
+  }
+
+  function markActivity() {
+    if (autonomyPendingRef.current) {
+      autonomyPendingRef.current = false;
+    }
+
+    if (autonomyResetRef.current) {
+      clearTimeout(autonomyResetRef.current);
+      autonomyResetRef.current = null;
+    }
+
+    scheduleAutonomy();
+  }
+
+  async function runReceiveLoop(initialSession: any) {
+    let activeSession = initialSession;
+    const transcripts = new Map<string, TranscriptEntry>();
+
+    while (receivingRef.current && sessionActiveRef.current) {
+      let reconnectRequested = false;
+
+      try {
+        for await (const event of activeSession.receive()) {
+          if (!receivingRef.current || !sessionActiveRef.current) break;
+
+          const eventType = event?.event_type || event?.type;
+
+          if (eventType === "output.transcript.start") {
+            transcripts.set(event.transcript_id, {
+              source: event.source ?? "model",
+              parts: [],
+            });
+
+            markActivity();
+
+            if ((event.source ?? "model") === "model") {
+              queueOLEDExpression("thinking");
+            }
+          }
+
+          else if (
+            eventType === "output.transcript.delta" &&
+            event.transcription_type !== "interim" &&
+            event.text
+          ) {
+            transcripts.get(event.transcript_id)?.parts.push(event.text);
+          }
+
+          else if (eventType === "output.transcript.stop") {
+            const entry = transcripts.get(event.transcript_id);
+
+            if (entry) {
+              const transcript = entry.parts.join("").trim();
+
+              if (transcript) {
+                const role = entry.source === "model"
+                  ? "assistant"
+                  : "user";
+
+                try {
+                  await saveVoiceTranscript(role, transcript);
+                } catch (memoryError) {
+                  console.error(
+                    "[FORGEBOT MEMORY] Could not save:",
+                    memoryError
+                  );
+                }
+
+                if (entry.source === "model") {
+                  queueOLEDExpression(expressionFromText(transcript));
+
+                  console.log("[FORGEBOT VOICE]", transcript);
+                } else {
+                  console.log("[FORGEBOT USER]", transcript);
+                }
+              }
+
+              transcripts.delete(event.transcript_id);
+              markActivity();
+            }
+          }
+
+          else if (eventType === "interaction.requires_reconnection") {
+            console.log("[FORGEBOT] Gemini requested reconnection.");
+            setStatus("Maintaining ForgeBot connection...");
+            reconnectRequested = true;
+            break;
+          }
+
+          else if (eventType === "error") {
+            console.error("[FORGEBOT LIVE ERROR]", event.error);
+            setStatus("ForgeBot encountered a voice error.");
+          }
+        }
+
+        if (!receivingRef.current || !sessionActiveRef.current) {
+          break;
+        }
+
+        if (!reconnectRequested) {
+          break;
+        }
+
+        activeSession.detach();
+
+        await sleep(500);
+
+        if (
+          !aiRef.current ||
+          !transportRef.current ||
+          !interactionIdRef.current
+        ) {
+          throw new Error("Missing reconnection information.");
+        }
+
+        activeSession = await aiRef.current.interactions.connect(
+          interactionIdRef.current,
+          {
+            transport: transportRef.current,
+            api_version: "v1beta",
+          },
+          {
+            timeout_ms: 30000,
+          }
+        );
+
+        sessionRef.current = activeSession;
+
+        console.log("[FORGEBOT] Existing interaction reconnected.");
+
+        setStatus(
+          microphoneRef.current?.getAudioTracks().some((t) => t.enabled)
+            ? "ForgeBot is listening."
+            : "ForgeBot is in autonomous standby."
+        );
+
+      } catch (error) {
+        console.error("[FORGEBOT RECEIVE ERROR]", error);
+
+        if (!receivingRef.current || !sessionActiveRef.current) break;
+
+        setStatus("Connection interrupted. Trying to reconnect...");
+
+        try {
+          activeSession.detach();
+        } catch {}
+
+        await sleep(3000);
+
+        try {
+          if (
+            !aiRef.current ||
+            !transportRef.current ||
+            !interactionIdRef.current
+          ) {
+            throw new Error("Missing reconnection information.");
+          }
+
+          activeSession = await aiRef.current.interactions.connect(
+            interactionIdRef.current,
+            {
+              transport: transportRef.current,
+              api_version: "v1beta",
+            },
+            {
+              timeout_ms: 30000,
+            }
+          );
+
+          sessionRef.current = activeSession;
+        } catch (reconnectError) {
+          console.error("[FORGEBOT RECONNECT FAILED]", reconnectError);
+          break;
+        }
+      }
+    }
+
+    if (sessionActiveRef.current && receivingRef.current) {
+      sessionActiveRef.current = false;
+      receivingRef.current = false;
+
+      clearAutonomyTimer();
+
+      setSessionActive(false);
+      setMicrophoneOn(false);
+      setStatus("ForgeBot connection ended. Start Voice to reconnect.");
+    }
+  }
+
   async function startVoice() {
-    if (busy || connected) return;
+    if (busy) return;
+
+    // Existing session: simply reactivate microphone.
+    if (sessionActiveRef.current && microphoneRef.current) {
+      microphoneRef.current.getAudioTracks().forEach((track) => {
+        track.enabled = true;
+      });
+
+      setMicrophoneOn(true);
+      setStatus("ForgeBot is listening.");
+      return;
+    }
 
     setBusy(true);
     setStatus("Waking up ForgeBot...");
@@ -167,143 +463,112 @@ export default function ForgeBotVoice({ supabase }: ForgeBotVoiceProps) {
         }
       );
 
-      sessionRef.current = liveSession;
-      receivingRef.current = true;
+      aiRef.current = ai;
+      transportRef.current = transport;
+      interactionIdRef.current = data.interaction_id;
 
-      setConnected(true);
-      setMuted(false);
+      sessionRef.current = liveSession;
+
+      receivingRef.current = true;
+      sessionActiveRef.current = true;
+
+      autonomyPendingRef.current = false;
+
+      setSessionActive(true);
+      setMicrophoneOn(true);
       setStatus("ForgeBot is listening.");
 
-      const transcripts = new Map<string, TranscriptEntry>();
+      scheduleAutonomy();
 
-      (async () => {
-        try {
-          for await (const event of liveSession.receive()) {
-            if (!receivingRef.current) break;
-
-            const eventType = event?.event_type || event?.type;
-
-            if (eventType === "output.transcript.start") {
-              transcripts.set(event.transcript_id, {
-                source: event.source ?? "model",
-                parts: [],
-              });
-
-              if ((event.source ?? "model") === "model") {
-                queueOLEDExpression("thinking");
-              }
-            }
-
-            else if (
-              eventType === "output.transcript.delta" &&
-              event.transcription_type !== "interim" &&
-              event.text
-            ) {
-              transcripts.get(event.transcript_id)?.parts.push(event.text);
-            }
-
-            else if (eventType === "output.transcript.stop") {
-              const entry = transcripts.get(event.transcript_id);
-
-              if (entry) {
-                const transcript = entry.parts.join("").trim();
-
-                if (transcript) {
-                  const role = entry.source === "model"
-                    ? "assistant"
-                    : "user";
-
-                  try {
-                    await saveVoiceTranscript(role, transcript);
-                  } catch (memoryError) {
-                    console.error(
-                      "[FORGEBOT MEMORY] Could not save transcript:",
-                      memoryError
-                    );
-                  }
-
-                  if (entry.source === "model") {
-                    const expression = expressionFromText(transcript);
-
-                    queueOLEDExpression(expression);
-
-                    console.log("[FORGEBOT VOICE]", transcript);
-                  } else {
-                    console.log("[FORGEBOT USER]", transcript);
-                  }
-                }
-
-                transcripts.delete(event.transcript_id);
-              }
-            }
-
-            else if (eventType === "interaction.requires_reconnection") {
-              setStatus("ForgeBot needs to reconnect.");
-            }
-
-            else if (eventType === "error") {
-              console.error("ForgeBot Live server error:", event.error);
-              setStatus("ForgeBot voice reported an error.");
-            }
-          }
-        } catch (error) {
-          if (receivingRef.current) {
-            console.error("ForgeBot voice error:", error);
-            setStatus("Voice connection interrupted.");
-            setConnected(false);
-          }
-        }
-      })();
+      runReceiveLoop(liveSession);
 
     } catch (error: any) {
-      console.error("ForgeBot startup error:", error);
+      console.error("[FORGEBOT STARTUP ERROR]", error);
 
       setStatus(error?.message || "Could not connect to ForgeBot.");
 
       microphoneRef.current?.getTracks().forEach((track) => track.stop());
       microphoneRef.current = null;
+
+      sessionRef.current = null;
+      sessionActiveRef.current = false;
+      receivingRef.current = false;
+
+      setSessionActive(false);
+      setMicrophoneOn(false);
+
     } finally {
       setBusy(false);
     }
   }
 
-  function toggleVoice() {
-    if (!microphoneRef.current || !sessionRef.current) return;
+  function toggleMicrophone() {
+    if (!microphoneRef.current || !sessionActiveRef.current) return;
 
-    const newMuted = !muted;
+    const newState = !microphoneOn;
 
     microphoneRef.current.getAudioTracks().forEach((track) => {
-      track.enabled = !newMuted;
+      track.enabled = newState;
     });
 
-    setMuted(newMuted);
+    setMicrophoneOn(newState);
 
     setStatus(
-      newMuted
-        ? "ForgeBot is in standby. Session still connected."
-        : "ForgeBot is listening."
+      newState
+        ? "ForgeBot is listening."
+        : "ForgeBot is in autonomous standby."
     );
   }
 
-  async function endSession() {
+  function enterStandby() {
+    if (!sessionActiveRef.current || !microphoneRef.current) return;
+
+    microphoneRef.current.getAudioTracks().forEach((track) => {
+      track.enabled = false;
+    });
+
+    setMicrophoneOn(false);
+
+    setStatus("ForgeBot is thinking and can speak autonomously.");
+
+    console.log("[FORGEBOT] Autonomous standby activated.");
+  }
+
+  async function disconnectCompletely() {
+    clearAutonomyTimer();
+
+    if (autonomyResetRef.current) {
+      clearTimeout(autonomyResetRef.current);
+      autonomyResetRef.current = null;
+    }
+
     receivingRef.current = false;
+    sessionActiveRef.current = false;
+    autonomyPendingRef.current = false;
 
     try {
       if (sessionRef.current) {
         await sessionRef.current.complete();
       }
     } catch (error) {
-      console.error("Disconnect error:", error);
+      console.error("[FORGEBOT DISCONNECT]", error);
     }
 
+    try {
+      sessionRef.current?.detach();
+    } catch {}
+
     sessionRef.current = null;
+    aiRef.current = null;
+    transportRef.current = null;
+    interactionIdRef.current = null;
 
     microphoneRef.current?.getTracks().forEach((track) => track.stop());
     microphoneRef.current = null;
 
-    setConnected(false);
-    setMuted(false);
-    setStatus("ForgeBot is offline");
+    setSessionActive(false);
+    setMicrophoneOn(false);
+    setStatus("ForgeBot is offline.");
   }
 
   const panelStyle: React.CSSProperties = {
@@ -347,7 +612,7 @@ export default function ForgeBotVoice({ supabase }: ForgeBotVoiceProps) {
         {status}
       </p>
 
-      {!connected ? (
+      {!sessionActive ? (
         <button
           style={{
             ...buttonStyle,
@@ -363,27 +628,39 @@ export default function ForgeBotVoice({ supabase }: ForgeBotVoiceProps) {
           <button
             style={{
               ...buttonStyle,
-              background: muted ? "#32865b" : "#8147c8",
+              background: microphoneOn ? "#8147c8" : "#32865b",
             }}
-            onClick={toggleVoice}
+            onClick={toggleMicrophone}
           >
-            {muted ? "🎤 Turn On Voice" : "🔇 Turn Off Voice"}
+            {microphoneOn ? "🔇 Mute Microphone" : "🎤 Resume Microphone"}
           </button>
+
+          {microphoneOn && (
+            <button
+              style={{
+                ...buttonStyle,
+                background: "#a83248",
+              }}
+              onClick={enterStandby}
+            >
+              🧠 Enter Autonomous Standby
+            </button>
+          )}
 
           <button
             style={{
               ...buttonStyle,
-              background: "#a83248",
+              background: "#55515e",
             }}
-            onClick={endSession}
+            onClick={disconnectCompletely}
           >
-            ⏹ End Session
+            ⏹ Disconnect Completely
           </button>
         </>
       )}
 
       <p style={{ fontSize: "12px", color: "#9989aa", marginTop: "14px" }}>
-        Real-time voice powered by Gemini Live · OLED bridge enabled
+        Gemini Live · Autonomous personality · Persistent memory · OLED bridge
       </p>
     </section>
   );
