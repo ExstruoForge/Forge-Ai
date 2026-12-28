@@ -6,9 +6,7 @@ interface ForgeBotVoiceProps {
   supabase: SupabaseClient;
 }
 
-export default function ForgeBotVoice({
-  supabase,
-}: ForgeBotVoiceProps) {
+export default function ForgeBotVoice({ supabase }: ForgeBotVoiceProps) {
   const [status, setStatus] = useState("ForgeBot is offline");
   const [connected, setConnected] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -33,6 +31,10 @@ export default function ForgeBotVoice({
 
       if (authError || !userSession) {
         throw new Error("Please sign in first.");
+      }
+
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error("Microphone access requires HTTPS.");
       }
 
       setStatus("Requesting microphone...");
@@ -61,15 +63,12 @@ export default function ForgeBotVoice({
 
       if (error) throw error;
 
-      const interactionId = data?.interaction_id;
-      const authToken = data?.auth_token;
-
-      if (!interactionId || !authToken) {
+      if (!data?.interaction_id || !data?.auth_token) {
         throw new Error("ForgeBot did not receive a Live connection token.");
       }
 
       const ai = new GoogleGenAI({
-        apiKey: authToken,
+        apiKey: data.auth_token,
         apiVersion: "v1beta",
       });
 
@@ -79,7 +78,7 @@ export default function ForgeBotVoice({
       });
 
       const liveSession = await ai.interactions.connect(
-        interactionId,
+        data.interaction_id,
         {
           transport,
           api_version: "v1beta",
@@ -90,11 +89,10 @@ export default function ForgeBotVoice({
       );
 
       sessionRef.current = liveSession;
+      receivingRef.current = true;
 
       setConnected(true);
       setStatus("ForgeBot is listening.");
-
-      receivingRef.current = true;
 
       (async () => {
         try {
@@ -119,7 +117,7 @@ export default function ForgeBotVoice({
 
       setStatus(error?.message || "Could not connect to ForgeBot.");
 
-      microphoneRef.current?.getTracks().forEach(track => track.stop());
+      microphoneRef.current?.getTracks().forEach((track) => track.stop());
       microphoneRef.current = null;
     } finally {
       setBusy(false);
@@ -139,7 +137,7 @@ export default function ForgeBotVoice({
 
     sessionRef.current = null;
 
-    microphoneRef.current?.getTracks().forEach(track => track.stop());
+    microphoneRef.current?.getTracks().forEach((track) => track.stop());
     microphoneRef.current = null;
 
     setConnected(false);
@@ -158,29 +156,79 @@ export default function ForgeBotVoice({
     setStatus(newMuted ? "Microphone muted" : "ForgeBot is listening.");
   }
 
+  const panelStyle: React.CSSProperties = {
+    display: "block",
+    width: "100%",
+    boxSizing: "border-box",
+    padding: "22px",
+    margin: "20px 0",
+    borderRadius: "16px",
+    background: "#191522",
+    border: "1px solid #7046a8",
+    color: "#ffffff",
+    textAlign: "center",
+  };
+
+  const buttonStyle: React.CSSProperties = {
+    padding: "12px 20px",
+    margin: "6px",
+    borderRadius: "10px",
+    border: "none",
+    background: "#8147c8",
+    color: "#ffffff",
+    fontWeight: 700,
+    fontSize: "14px",
+    cursor: "pointer",
+  };
+
   return (
-    <div className="forgebot-voice">
+    <section style={panelStyle}>
       <audio ref={audioRef} autoPlay playsInline />
 
-      <h2>ForgeBot</h2>
+      <div style={{ fontSize: "34px", marginBottom: "8px" }}>
+        🎙️
+      </div>
 
-      <p>{status}</p>
+      <h2 style={{ margin: "0 0 8px", fontSize: "23px" }}>
+        ForgeBot Voice
+      </h2>
+
+      <p style={{ color: "#c9b8df", margin: "0 0 18px" }}>
+        {status}
+      </p>
 
       {!connected ? (
-        <button onClick={startVoice} disabled={busy}>
-          {busy ? "Connecting..." : "Start Voice"}
+        <button
+          style={{
+            ...buttonStyle,
+            opacity: busy ? 0.6 : 1,
+          }}
+          onClick={startVoice}
+          disabled={busy}
+        >
+          {busy ? "Connecting..." : "🎤 Start Voice"}
         </button>
       ) : (
         <>
-          <button onClick={toggleMute}>
-            {muted ? "Unmute Microphone" : "Mute Microphone"}
+          <button style={buttonStyle} onClick={toggleMute}>
+            {muted ? "🎤 Unmute Microphone" : "🔇 Mute Microphone"}
           </button>
 
-          <button onClick={stopVoice}>
-            Turn Off Voice
+          <button
+            style={{
+              ...buttonStyle,
+              background: "#a83248",
+            }}
+            onClick={stopVoice}
+          >
+            ⏹ Turn Off Voice
           </button>
         </>
       )}
-    </div>
+
+      <p style={{ fontSize: "12px", color: "#9989aa", marginTop: "14px" }}>
+        Real-time voice powered by Gemini Live
+      </p>
+    </section>
   );
 }
