@@ -6,6 +6,41 @@ interface ForgeBotVoiceProps {
   supabase: SupabaseClient;
 }
 
+type TranscriptEntry = {
+  source: string;
+  parts: string[];
+};
+
+function expressionFromText(text: string): string {
+  const value = text.toLowerCase();
+
+  if (/\b(angry|furious|annoyed|irritated|mad|unacceptable)\b/.test(value)) {
+    return "angry";
+  }
+
+  if (/\b(sorry|sad|unfortunately|miss you|that's hard|disappointed)\b/.test(value)) {
+    return "sad";
+  }
+
+  if (/\b(wow|whoa|really\?|seriously\?|no way|amazing)\b/.test(value)) {
+    return "surprised";
+  }
+
+  if (/\b(love you|i love|adore|you're special)\b/.test(value)) {
+    return "love";
+  }
+
+  if (/\b(great|awesome|excellent|glad|excited|fantastic|wonderful|haha|lol|nice!)\b/.test(value)) {
+    return "happy";
+  }
+
+  if (/\b(smile|sounds good|happy to help|you're welcome)\b/.test(value)) {
+    return "smile";
+  }
+
+  return "neutral";
+}
+
 export default function ForgeBotVoice({ supabase }: ForgeBotVoiceProps) {
   const [status, setStatus] = useState("ForgeBot is offline");
   const [connected, setConnected] = useState(false);
@@ -16,6 +51,29 @@ export default function ForgeBotVoice({ supabase }: ForgeBotVoiceProps) {
   const sessionRef = useRef<any>(null);
   const microphoneRef = useRef<MediaStream | null>(null);
   const receivingRef = useRef(false);
+  const bridgeQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+  function queueOLEDExpression(expression: string) {
+    bridgeQueueRef.current = bridgeQueueRef.current
+      .then(async () => {
+        const { error } = await supabase.functions.invoke(
+          "forgebot-voice-bridge",
+          {
+            body: {
+              conversation_id: "forgebot-default",
+              expression,
+            },
+          }
+        );
+
+        if (error) throw error;
+
+        console.log("[FORGEBOT OLED] Expression queued:", expression);
+      })
+      .catch((error) => {
+        console.error("[FORGEBOT OLED] Bridge error:", error);
+      });
+  }
 
   async function startVoice() {
     if (busy || connected) return;
@@ -95,6 +153,8 @@ export default function ForgeBotVoice({ supabase }: ForgeBotVoiceProps) {
       setMuted(false);
       setStatus("ForgeBot is listening.");
 
+      const transcripts = new Map<string, TranscriptEntry>();
+
       (async () => {
         try {
           for await (const event of liveSession.receive()) {
@@ -102,8 +162,49 @@ export default function ForgeBotVoice({ supabase }: ForgeBotVoiceProps) {
 
             const eventType = event?.event_type || event?.type;
 
-            if (eventType === "interaction.requires_reconnection") {
+            if (eventType === "output.transcript.start") {
+              transcripts.set(event.transcript_id, {
+                source: event.source ?? "model",
+                parts: [],
+              });
+
+              if ((event.source ?? "model") === "model") {
+                queueOLEDExpression("thinking");
+              }
+            }
+
+            else if (
+              eventType === "output.transcript.delta" &&
+              event.transcription_type !== "interim" &&
+              event.text
+            ) {
+              transcripts.get(event.transcript_id)?.parts.push(event.text);
+            }
+
+            else if (eventType === "output.transcript.stop") {
+              const entry = transcripts.get(event.transcript_id);
+
+              if (entry) {
+                if (entry.source === "model") {
+                  const spokenText = entry.parts.join("");
+                  const expression = expressionFromText(spokenText);
+
+                  queueOLEDExpression(expression);
+
+                  console.log("[FORGEBOT VOICE]", spokenText);
+                }
+
+                transcripts.delete(event.transcript_id);
+              }
+            }
+
+            else if (eventType === "interaction.requires_reconnection") {
               setStatus("ForgeBot needs to reconnect.");
+            }
+
+            else if (eventType === "error") {
+              console.error("ForgeBot Live server error:", event.error);
+              setStatus("ForgeBot voice reported an error.");
             }
           }
         } catch (error) {
@@ -243,7 +344,7 @@ export default function ForgeBotVoice({ supabase }: ForgeBotVoiceProps) {
       )}
 
       <p style={{ fontSize: "12px", color: "#9989aa", marginTop: "14px" }}>
-        Real-time voice powered by Gemini Live
+        Real-time voice powered by Gemini Live · OLED bridge enabled
       </p>
     </section>
   );
